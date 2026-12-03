@@ -22,9 +22,15 @@ from minisweagent.utils.log import logger
 
 package_dir = Path(__file__).resolve().parent
 
-
+# 获取全局配置目录
+# 优先环境变量，否则
+# Windows	C:\Users\用户名\AppData\Local\mini-swe-agent\mini-swe-agent
+# Linux	    ~/.config/mini-swe-agent
+# macOS	    ~/Library/Application Support/mini-swe-agent
 global_config_dir = Path(os.getenv("MSWEA_GLOBAL_CONFIG_DIR") or user_config_dir("mini-swe-agent"))
+# 创建配置目录
 global_config_dir.mkdir(parents=True, exist_ok=True)
+# 构造env 文件路径
 global_config_file = Path(global_config_dir) / ".env"
 
 if not os.getenv("MSWEA_SILENT_STARTUP"):

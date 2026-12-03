@@ -2,6 +2,9 @@
 or https://minimal-agent.com for a tutorial on the basic building principles.
 """
 
+from src.minisweagent import Environment
+
+
 import json
 import logging
 import time
@@ -27,10 +30,13 @@ class AgentConfig(BaseModel):
     """Maximum number of steps the agent can take."""
     cost_limit: float = 3.0
     """Stop agent after exceeding (!) this cost."""
+    # 和 cost_limit 一样，是一个软限制，每次调用之前判断，后面这次调用可能超过时间；
     wall_time_limit_seconds: int = 0
+    # 限制模型**连续**输出格式错误的最大次数
     """Stop agent after this many seconds of wall-clock time. 0 means no limit."""
     max_consecutive_format_errors: int = 3
     """Exit after this many format errors in a row (0 = no limit)."""
+    # Agent 从接收任务到完成任务的整个执行过程记录。
     output_path: Path | None = None
     """Save the trajectory to this path."""
 
@@ -39,17 +45,38 @@ class DefaultAgent:
     def __init__(self, model: Model, env: Environment, *, config_class: type = AgentConfig, **kwargs):
         """See the `AgentConfig` class for permitted keyword arguments."""
         self.config = config_class(**kwargs)
+        # 保存 Agent 的完整消息历史
         self.messages: list[dict] = []
+        # 当前的模型
         self.model = model
-        self.env = env
+        # 保存环境变量
+        self.env: Environment = env
+        # 额外的模板变量
         self.extra_template_vars = {}
         self.logger = logging.getLogger("agent")
+        # 记录 Agent 调用 LLM 产生的累计费用，单位为美元。
         self.cost = 0.0
+        # 记录 Agent 调用 Model 的次数，对应配置中的 step_limit
         self.n_calls = 0
+        # 记录连续发生格式错误的次数。
         self.n_consecutive_format_errors = 0
+        # 记录 Agent 实例创建时的 Unix 时间戳，单位为秒，用于后续计算实际经过的时间。
         self._start_time = time.time()
 
     def get_template_vars(self, **kwargs) -> dict:
+        """模板变量的优先级
+        Agent Config
+            ↓
+        Environment
+            ↓
+        Model
+            ↓
+        Runtime State
+            ↓
+        extra_template_vars
+            ↓
+        kwargs
+        """
         return recursive_merge(
             self.config.model_dump(),
             self.env.get_template_vars(),
@@ -64,6 +91,7 @@ class DefaultAgent:
         )
 
     def _render_template(self, template: str) -> str:
+        # 模板引用不存在的变量时抛出 UndefinedError
         return Template(template, undefined=StrictUndefined).render(**self.get_template_vars())
 
     def add_messages(self, *messages: dict) -> list[dict]:
@@ -88,7 +116,9 @@ class DefaultAgent:
     def run(self, task: str = "", **kwargs) -> dict:
         """Run step() until agent is finished. Returns dictionary with exit_status, submission keys."""
         self.extra_template_vars |= {"task": task, **kwargs}
+        # 清空历史消息
         self.messages = []
+        # 追加历史消息
         self.add_messages(
             self.model.format_message(role="system", content=self._render_template(self.config.system_template)),
             self.model.format_message(role="user", content=self._render_template(self.config.instance_template)),
@@ -98,9 +128,13 @@ class DefaultAgent:
                 self.step()
                 self.n_consecutive_format_errors = 0  # reset on any clean step
             except FormatError as e:
+                # 模型返回的响应不符合预期格式。
+                # 模型输出格式错误是一种可恢复异常，不应该立即终止 Agent。
                 # The call was billed before parsing failed, so query() never got to charge it.
                 self.cost += e.messages[0].get("extra", {}).get("cost", 0.0)
+                # 增加连续错误计数
                 self.n_consecutive_format_errors += 1
+                # 达到错误上限
                 if 0 < self.config.max_consecutive_format_errors <= self.n_consecutive_format_errors:
                     self.add_messages(
                         *e.messages,
@@ -116,9 +150,14 @@ class DefaultAgent:
                 self.add_messages(*e.messages)
             except Exception as e:
                 self.handle_uncaught_exception(e)
+                # 直接退出
                 raise
+            # 即使上里执行了 raise，后面的 finally 仍然会执行。
+            # 无论 try 中的代码正常执行还是抛出异常，都会执行。
             finally:
                 self.save(self.config.output_path)
+
+            # 
             if self.messages[-1].get("role") == "exit":
                 break
         return self.messages[-1].get("extra", {})
@@ -129,6 +168,12 @@ class DefaultAgent:
 
     def query(self) -> dict:
         """Query the model and return model messages. Override to add hooks."""
+        """
+        检查费用、调用次数和运行时间是否达到限制。
+        将当前消息历史传递给 Model。
+        更新模型调用次数和累计费用。
+        将模型响应追加到消息历史中。
+        返回模型响应字典。"""
         if 0 < self.config.step_limit <= self.n_calls or 0 < self.config.cost_limit <= self.cost:
             raise LimitsExceeded(
                 {
@@ -145,15 +190,45 @@ class DefaultAgent:
                     "extra": {"exit_status": "TimeExceeded", "submission": ""},
                 }
             )
+        # 调用次数加一
         self.n_calls += 1
+        # 调用模型
+        """
+        {
+            "role": "assistant",
+            "content": "...",
+            "extra": {
+                "actions": [
+                    {"command": "ls -la"}
+                ],
+                "cost": 0.002,
+            },
+        }
+        """
         message = self.model.query(self.messages)
         self.cost += message.get("extra", {}).get("cost", 0.0)
+        # 追加模型相应
         self.add_messages(message)
         return message
 
     def execute_actions(self, message: dict) -> list[dict]:
         """Execute actions in message, add observation messages, return them."""
+        
+        """
+        从模型响应中提取 Actions
+        {
+            "role": "assistant",
+            "extra": {
+                "actions": [
+                    {"command": "ls -la"},
+                    {"command": "pwd"}
+                ]
+            }
+        }
+        依次串行执行调用 self.env.execute(action)，执行每个 Action，并收集执行结果。
+        """
         outputs = [self.env.execute(action) for action in message.get("extra", {}).get("actions", [])]
+        # 格式化执行结果并追加消息
         return self.add_messages(*self.model.format_observation_messages(message, outputs, self.get_template_vars()))
 
     def serialize(self, *extra_dicts) -> dict:

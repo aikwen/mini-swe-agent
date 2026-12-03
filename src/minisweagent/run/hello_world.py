@@ -2,6 +2,9 @@
 For a more complete example, see mini.py
 """
 
+from src.minisweagent.agents.default import DefaultAgent
+
+
 import logging
 import os
 from pathlib import Path
@@ -21,15 +24,15 @@ app = typer.Typer()
 def main(
     task: str = typer.Option(..., "-t", "--task", help="Task/problem statement", show_default=False, prompt=True),
     model_name: str = typer.Option(
-        os.getenv("MSWEA_MODEL_NAME"),
-        "-m",
-        "--model",
+        os.getenv("MSWEA_MODEL_NAME"), # 默认值
+        "-m",       # 短命令
+        "--model",  # 长命令
         help="Model name (defaults to MSWEA_MODEL_NAME env var)",
         prompt="What model do you want to use?",
     ),
 ) -> DefaultAgent:
     logging.basicConfig(level=logging.DEBUG)
-    agent = DefaultAgent(
+    agent: DefaultAgent = DefaultAgent(
         LitellmModel(model_name=model_name),
         LocalEnvironment(),
         **yaml.safe_load(Path(package_dir / "config" / "default.yaml").read_text())["agent"],
