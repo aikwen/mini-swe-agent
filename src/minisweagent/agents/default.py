@@ -236,6 +236,7 @@ class DefaultAgent:
         last_message = self.messages[-1] if self.messages else {}
         last_extra = last_message.get("extra", {})
         agent_data = {
+            # 运行统计、配置、版本、退出状态
             "info": {
                 "model_stats": {
                     "instance_cost": self.cost,
@@ -249,9 +250,12 @@ class DefaultAgent:
                 "exit_status": last_extra.get("exit_status", ""),
                 "submission": last_extra.get("submission", ""),
             },
+            # 完整的历史消息
             "messages": self.messages,
+            # 执行轨迹的数据格式版本
             "trajectory_format": "mini-swe-agent-1.1",
         }
+        # 合并各组件的序列化结果
         return recursive_merge(agent_data, self.model.serialize(), self.env.serialize(), *extra_dicts)
 
     def save(self, path: Path | None, *extra_dicts) -> dict:
@@ -260,6 +264,7 @@ class DefaultAgent:
         """
         data = self.serialize(*extra_dicts)
         if path:
+            # 覆盖原有文件
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(data, indent=2))
         return data

@@ -27,26 +27,33 @@ logger = logging.getLogger("litellm_model")
 class LitellmModelConfig(BaseModel):
     model_name: str
     """Model name. Highly recommended to include the provider in the model name, e.g., `anthropic/claude-sonnet-4-5-20250929`."""
+    # # 传递给 LiteLLM API 的额外参数
     model_kwargs: dict[str, Any] = {}
     """Additional arguments passed to the API."""
     litellm_model_registry: Path | str | None = os.getenv("LITELLM_MODEL_REGISTRY_PATH")
     """Model registry for cost tracking and model metadata. See the local model guide (https://mini-swe-agent.com/latest/models/local_models/) for more details."""
+    # Prompt 缓存控制策略，None 表示不主动设置缓存标记
     set_cache_control: Literal["default_end"] | None = None
     """Set explicit cache control markers, for example for Anthropic models"""
+    # 费用计算策略，ignore_errors 表示忽略费用计算异常并将本次费用记为 0
     cost_tracking: Literal["default", "ignore_errors"] = os.getenv("MSWEA_COST_TRACKING", "default")
     """Cost tracking mode for this model. Can be "default" or "ignore_errors" (ignore errors/missing cost info)"""
+    # 定义模型输出格式错误时，反馈给模型的错误消息模板。
     format_error_template: str = "{{ error }}"
     """Template used when the LM's output is not in the expected format."""
+    # Action 执行结果的观察消息模板，用于向模型反馈异常信息、退出状态码和命令输出
     observation_template: str = (
         "{% if output.exception_info %}<exception>{{output.exception_info}}</exception>\n{% endif %}"
         "<returncode>{{output.returncode}}</returncode>\n<output>\n{{output.output}}</output>"
     )
+    # 用于识别并提取多模态内容的正则表达式，空字符串表示禁用多模态处理
     """Template used to render the observation after executing an action."""
     multimodal_regex: str = ""
     """Regex to extract multimodal content. Empty string disables multimodal processing."""
 
 
 class LitellmModel:
+    # 不进行重试、直接向上抛出的异常类型列表
     abort_exceptions: list[type[Exception]] = [
         litellm.exceptions.UnsupportedParamsError,
         litellm.exceptions.NotFoundError,
@@ -63,6 +70,7 @@ class LitellmModel:
 
     def _query(self, messages: list[dict[str, str]], **kwargs):
         try:
+            # LiteLLM 提供的统一模型调用接口
             return litellm.completion(
                 model=self.config.model_name,
                 messages=messages,
@@ -74,6 +82,7 @@ class LitellmModel:
             raise e
 
     def _prepare_messages_for_api(self, messages: list[dict]) -> list[dict]:
+        # API 请求前的消息预处理：移除内部元数据、适配模型消息格式并设置缓存标记
         prepared = [{k: v for k, v in msg.items() if k != "extra"} for msg in messages]
         prepared = _reorder_anthropic_thinking_blocks(prepared)
         return set_cache_control(prepared, mode=self.config.set_cache_control)
